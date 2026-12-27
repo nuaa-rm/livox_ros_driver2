@@ -29,12 +29,12 @@
       "pcl_data_type" : 1,
       "pattern_mode" : 0,
       "extrinsic_parameter" : {
-        "roll": 180.0,
-        "pitch": 0.0,
-        "yaw": 180.0,
-        "x": -316,
-        "y": 0,
-        "z": 0
+        "roll": -0.764912462926,
+        "pitch": 0.0574867581112,
+        "yaw": 44.8490749381,
+        "x": -149,
+        "y": 378,
+        "z": -12
       }
     },
     {
@@ -42,7 +42,7 @@
       "pcl_data_type" : 1,
       "pattern_mode" : 0,
       "extrinsic_parameter" : {
-        "roll": 180.0,
+        "roll": 0.0,
         "pitch": 0.0,
         "yaw": 0.0,
         "x": 0,
@@ -52,4 +52,3 @@
     }
   ]
 }
-

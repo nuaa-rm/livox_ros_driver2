@@ -227,7 +227,7 @@ void Lddc::PublishPointcloud2(LidarDataQueue *queue, uint8_t index) {
     PublishPointcloud2Data(index, timestamp, cloud);
     InitCustomMsg(livox_msg, pkg, index);
     FillPointsToCustomMsg(livox_msg, pkg);
-    PublishCustomPointData(livox_msg, index);
+    if (!livox_msg.points.empty()) PublishCustomPointData(livox_msg, index);
   }
 }
 
@@ -246,7 +246,7 @@ void Lddc::PublishCustomPointcloud(LidarDataQueue *queue, uint8_t index) {
     // PublishPointcloud2Data(index, timestamp, cloud);
     InitCustomMsg(livox_msg, pkg, index);
     FillPointsToCustomMsg(livox_msg, pkg);
-    PublishCustomPointData(livox_msg, index);
+    if (!livox_msg.points.empty()) PublishCustomPointData(livox_msg, index);
   }
 }
 
@@ -392,7 +392,7 @@ void Lddc::InitCustomMsg(CustomMsg& livox_msg, const StoragePacket& pkg, uint8_t
   livox_msg.header.stamp = rclcpp::Time(timestamp);
 #endif
 
-  livox_msg.point_num = pkg.points_num;
+  // point_num 在过滤结束后按实际输出点数填写。
   if (lds_->lidars_[index].lidar_type == kLivoxLidarType) {
     livox_msg.lidar_id = lds_->lidars_[index].handle;
   } else {
@@ -402,9 +402,25 @@ void Lddc::InitCustomMsg(CustomMsg& livox_msg, const StoragePacket& pkg, uint8_t
 }
 
 void Lddc::FillPointsToCustomMsg(CustomMsg& livox_msg, const StoragePacket& pkg) {
-  uint32_t points_num = pkg.points_num;
-  const std::vector<PointXyzlt>& points = pkg.points;
-  for (uint32_t i = 0; i < points_num; ++i) {
+  // 内部 offset_time 是绝对纳秒。先判先后再做减法，最后才缩窄到消息的 uint32。
+  // 30 Hz 时上限为 100 ms。低帧率时留出约三帧的空间。
+  const uint64_t three_periods = 3ULL * publish_period_ns_;
+  const uint64_t limit = three_periods > 100000000ULL ? three_periods : 100000000ULL;
+  const auto& points = pkg.points;
+  livox_msg.points.clear();
+  livox_msg.points.reserve(points.size());
+  size_t early = 0, late = 0;
+  for (size_t i = 0; i < points.size(); ++i) {
+    const uint64_t stamp = points[i].offset_time;
+    if (stamp < pkg.base_time) {
+      ++early;
+      continue;
+    }
+    const uint64_t offset = stamp - pkg.base_time;
+    if (offset > limit || offset > UINT32_MAX) {
+      ++late;
+      continue;
+    }
     CustomPoint point;
     point.x = points[i].x;
     point.y = points[i].y;
@@ -412,9 +428,14 @@ void Lddc::FillPointsToCustomMsg(CustomMsg& livox_msg, const StoragePacket& pkg)
     point.reflectivity = points[i].intensity;
     point.tag = points[i].tag;
     point.line = points[i].line;
-    point.offset_time = static_cast<uint32_t>(points[i].offset_time - pkg.base_time);
-
+    point.offset_time = static_cast<uint32_t>(offset);
     livox_msg.points.push_back(std::move(point));
+  }
+  livox_msg.point_num = static_cast<uint32_t>(livox_msg.points.size());
+  if (early || late) {
+    fprintf(stderr, "[livox-filter] id=%u base=%" PRIu64 " early=%zu late=%zu kept=%zu\n",
+            static_cast<unsigned>(livox_msg.lidar_id), static_cast<uint64_t>(pkg.base_time),
+            early, late, livox_msg.points.size());
   }
 }
 
@@ -514,11 +535,11 @@ void Lddc::InitImuMsg(const ImuData& imu_data, ImuMsg& imu_msg, uint64_t& timest
 #endif
 
   imu_msg.angular_velocity.x = imu_data.gyro_x;
-  imu_msg.angular_velocity.y = -imu_data.gyro_y;
-  imu_msg.angular_velocity.z = -imu_data.gyro_z;
+  imu_msg.angular_velocity.y = imu_data.gyro_y;
+  imu_msg.angular_velocity.z = imu_data.gyro_z;
   imu_msg.linear_acceleration.x = imu_data.acc_x;
-  imu_msg.linear_acceleration.y = -imu_data.acc_y;
-  imu_msg.linear_acceleration.z = -imu_data.acc_z;
+  imu_msg.linear_acceleration.y = imu_data.acc_y;
+  imu_msg.linear_acceleration.z = imu_data.acc_z;
 }
 
 void Lddc::PublishImuData(LidarImuDataQueue& imu_data_queue, const uint8_t index) {

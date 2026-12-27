@@ -28,6 +28,9 @@
 #include <chrono>
 #include <iostream>
 #include <limits>
+#include <cstring>
+#include <cstdio>
+#include <cinttypes>
 
 namespace livox_ros {
 
@@ -146,6 +149,18 @@ void PubHandler::OnLivoxLidarPointCloudCallback(uint32_t handle, const uint8_t d
   packet.raw_data.insert(packet.raw_data.end(), data->data, data->data + length);
   {
     std::unique_lock<std::mutex> lock(self->packet_mutex_);
+    // 同时记录设备原始值和驱动实际选用的时间。仅在时间倒退或时源切换时输出。
+    PacketTime now{0, packet.time_stamp, data->udp_cnt, data->frame_cnt, data->time_type};
+    std::memcpy(&now.raw, data->timestamp, sizeof(now.raw));
+    auto& prev = self->last_packet_time_[handle];
+    if (prev.selected && (now.selected < prev.selected || now.type != prev.type)) {
+      std::fprintf(stderr,
+          "[livox-clock] handle=%" PRIu32 " type=%u->%u frame=%u->%u udp=%u->%u "
+          "raw=%" PRIu64 "->%" PRIu64 " selected=%" PRIu64 "->%" PRIu64 "\n",
+          handle, unsigned(prev.type), unsigned(now.type), unsigned(prev.frame), unsigned(now.frame),
+          unsigned(prev.udp), unsigned(now.udp), prev.raw, now.raw, prev.selected, now.selected);
+    }
+    prev = now;
     self->raw_packet_queue_.push_back(packet);
   }
     self->packet_condition_.notify_one();
@@ -165,12 +180,25 @@ void PubHandler::CheckTimer(uint32_t id) {
 
   if (PubHandler::is_timestamp_sync_.load()) { // Enable time synchronization
     auto& process_handler = lidar_process_handlers_[id];
-    uint64_t recent_time_ms = process_handler->GetRecentTimeStamp() / kRatioOfMsToNs;
+    // 末点若早于帧首，等待后续包，避免无符号减法将回退误判为超长帧。
+    const uint64_t first = process_handler->GetLidarBaseTime();
+    const uint64_t last = process_handler->GetRecentTimeStamp();
+    if (last < first) {
+      // 时钟整段重置时丢弃这一帧，避免一直等待旧时基、积压点云。
+      if (first - last >= publish_interval_) {
+        std::vector<PointXyzlt> discarded;
+        process_handler->GetLidarPointClouds(discarded);
+        std::fprintf(stderr, "[livox-clock-reset] handle=%" PRIu32 " first=%" PRIu64
+                             " last=%" PRIu64 " dropped=%zu\n", id, first, last, discarded.size());
+      }
+      return;
+    }
+    uint64_t recent_time_ms = last / kRatioOfMsToNs;
     if ((recent_time_ms % publish_interval_ms_ != 0) || recent_time_ms == 0) {
       return;
     }
 
-    uint64_t diff = process_handler->GetRecentTimeStamp() - process_handler->GetLidarBaseTime();
+    const uint64_t diff = last - first;
     if (diff < publish_interval_tolerance_) {
       return;
     }

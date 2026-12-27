@@ -118,6 +118,14 @@ class PubHandler {
 
   std::deque<RawPacket> raw_packet_queue_;
 
+  // 在 packet_mutex_ 内按雷达记录上一包，定位帧内时间回退的来源。
+  struct PacketTime {
+    uint64_t raw, selected;
+    uint16_t udp;
+    uint8_t frame, type;
+  };
+  std::map<uint32_t, PacketTime> last_packet_time_;
+
   //pub config
   uint64_t publish_interval_ = 100000000; //100 ms
   uint64_t publish_interval_tolerance_ = 100000000; //100 ms
